@@ -5,9 +5,6 @@ import java.awt.Desktop;
 import java.awt.Image;
 import java.awt.Toolkit;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
@@ -331,7 +328,7 @@ public class FramePrincipal extends javax.swing.JFrame {
         btnAleatorio.addActionListener(evt -> {
             if (archivosSeleccionados == null || archivosSeleccionados.isEmpty()) {
                 JOptionPane.showMessageDialog(this,
-                    "No songs loaded. Use 'Browse Folder' first.",
+                    textoDialogo("No songs loaded. Use 'Browse Folder' first."),
                     "Information", JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
@@ -478,7 +475,7 @@ public class FramePrincipal extends javax.swing.JFrame {
             listaCancionesDisponibles.setModel(modelo);
         } else {
             JOptionPane.showMessageDialog(this, 
-                "No music files found in this folder.", 
+                textoDialogo("No music files found in this folder."), 
                 "Information", JOptionPane.INFORMATION_MESSAGE);
         }
     }
@@ -492,7 +489,7 @@ public class FramePrincipal extends javax.swing.JFrame {
         
         if (indiceSeleccionado == -1) {
             JOptionPane.showMessageDialog(this, 
-                "Select a song first", 
+                textoDialogo("Select a song first"), 
                 "Warning", JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -518,7 +515,7 @@ public class FramePrincipal extends javax.swing.JFrame {
         
         if (indiceSeleccionado == -1) {
             JOptionPane.showMessageDialog(this, 
-                "Select a song to remove", 
+                textoDialogo("Select a song to remove"), 
                 "Warning", JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -598,7 +595,7 @@ public class FramePrincipal extends javax.swing.JFrame {
         
         if (indiceSeleccionado == -1) {
             JOptionPane.showMessageDialog(this, 
-                "Select a song to edit", 
+                textoDialogo("Select a song to edit"), 
                 "Warning", JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -606,7 +603,7 @@ public class FramePrincipal extends javax.swing.JFrame {
         String nuevoNombre = txtEditarNombre.getText().trim();
         if (nuevoNombre.isEmpty()) {
             JOptionPane.showMessageDialog(this, 
-                "Name cannot be empty", 
+                textoDialogo("Name cannot be empty"), 
                 "Error", JOptionPane.ERROR_MESSAGE);
             return;
         }
@@ -620,120 +617,115 @@ public class FramePrincipal extends javax.swing.JFrame {
     }
 
     /**
-     * IMPORTANT: Exports all songs to the "Ordered" folder in exact order.
-     * Creates the folder if it does not exist and copies the renamed files.
+     * IMPORTANT: Exports all songs to the "Organized" folder in exact order.
+     * The new export is prepared and checked in a temporary folder first; an existing
+     * export is replaced only after confirmation, and only once the new one is complete
+     * (see SafeExport).
      */
     private void btnEnviarOrdenada_ActionPerformed(java.awt.event.ActionEvent evt) {
         if (modeloCancionesSeleccionadas.size() == 0) {
             JOptionPane.showMessageDialog(this, 
-                "Add at least one song first", 
+                textoDialogo("Add at least one song first"), 
                 "Warning", JOptionPane.WARNING_MESSAGE);
             return;
         }
 
-        // Create the "Ordered" folder inside the user's Music directory
+        // The "Organized" folder inside the user's Music directory
         String rutaDocumentos = System.getProperty("user.home") + File.separator + "Music";
         File carpetaOrdenada = new File(rutaDocumentos + File.separator + "Organized");
 
-        // IMPORTANT: If the folder already exists, delete it completely
-        if (carpetaOrdenada.exists()) {
-            try {
-                java.nio.file.Files.walk(java.nio.file.Paths.get(carpetaOrdenada.getAbsolutePath()))
-                    .sorted(java.util.Comparator.reverseOrder())
-                    .map(java.nio.file.Path::toFile)
-                    .forEach(java.io.File::delete);
-            } catch (java.io.IOException e) {
-                JOptionPane.showMessageDialog(this, 
-                    "Error deleting previous folder: " + e.getMessage(), 
+        java.util.List<SafeExport.Item> elementos = new java.util.ArrayList<>();
+        for (int i = 0; i < modeloCancionesSeleccionadas.size(); i++) {
+            String nombreEnLista = modeloCancionesSeleccionadas.get(i);
+
+            // Obtener el archivo original desde el mapa
+            File archivoOriginal = mapaCancionesArchivos.get(nombreEnLista);
+            if (archivoOriginal == null) {
+                JOptionPane.showMessageDialog(this,
+                    textoDialogo("Song " + (i + 1) + " has no file. Remove it and add it again.\n\nNothing was changed."),
                     "Error", JOptionPane.ERROR_MESSAGE);
                 return;
             }
+
+            // IMPORTANT: Always preserve the file's original extension
+            String extension = archivoOriginal.getName().substring(
+                    archivoOriginal.getName().lastIndexOf("."));
+
+            // Extraer el nombre editado sin el número
+            String nombreSinNumero = nombreEnLista.substring(nombreEnLista.indexOf("-") + 2);
+
+            // IMPORTANT: If the edited name ends with the extension, strip it to avoid duplicates
+            String nombreBase = nombreSinNumero;
+            if (nombreBase.toLowerCase().endsWith(extension.toLowerCase())) {
+                nombreBase = nombreBase.substring(0, nombreBase.length() - extension.length());
+            }
+
+            // Crear nombre final: número - nombre base + extensión original
+            String nombreNuevo = String.format("%03d - %s%s", i + 1, nombreBase, extension);
+            elementos.add(new SafeExport.Item(archivoOriginal.toPath(), nombreNuevo));
         }
 
-        if (!carpetaOrdenada.mkdirs()) {
-            JOptionPane.showMessageDialog(this, 
-                "Could not create the 'Organized' folder", 
-                "Error", JOptionPane.ERROR_MESSAGE);
+        SafeExport.Result resultado;
+        try {
+            resultado = SafeExport.export(elementos, carpetaOrdenada.toPath(), this::confirmarReemplazo);
+        } catch (SafeExport.ExportException e) {
+            JOptionPane.showMessageDialog(this,
+                textoDialogo(e.getMessage()),
+                "Export failed", JOptionPane.ERROR_MESSAGE);
             return;
         }
-
-        StringBuilder mensajeResultado = new StringBuilder();
-        int copiadasExitosas = 0;
-        
-        for (int i = 0; i < modeloCancionesSeleccionadas.size(); i++) {
-            String nombreEnLista = modeloCancionesSeleccionadas.get(i);
-            
-            // Obtener el archivo original desde el mapa
-            File archivoOriginal = mapaCancionesArchivos.get(nombreEnLista);
-            
-            if (archivoOriginal != null && archivoOriginal.exists()) {
-                try {
-                    // IMPORTANT: Always preserve the file's original extension
-                    String extension = archivoOriginal.getName().substring(
-                            archivoOriginal.getName().lastIndexOf("."));
-                    
-                    // Extraer el nombre editado sin el número
-                    String nombreSinNumero = nombreEnLista.substring(nombreEnLista.indexOf("-") + 2);
-                    
-                    // IMPORTANT: If the edited name ends with the extension, strip it to avoid duplicates
-                    String nombreBase = nombreSinNumero;
-                    if (nombreBase.toLowerCase().endsWith(extension.toLowerCase())) {
-                        nombreBase = nombreBase.substring(0, nombreBase.length() - extension.length());
-                    }
-                    
-                    // Crear nombre final: número - nombre base + extensión original
-                    String nombreNuevo = String.format("%03d - %s%s", i + 1, nombreBase, extension);
-                    File archivoDestino = new File(carpetaOrdenada, nombreNuevo);
-                    
-                    // Copiar archivo
-                    copiarArchivo(archivoOriginal, archivoDestino);
-                    copiadasExitosas++;
-                    mensajeResultado.append(String.format("%d. %s ✓\n", i + 1, nombreNuevo));
-                    
-                } catch (IOException e) {
-                    mensajeResultado.append(String.format("%d. Error: %s\n", i + 1, e.getMessage()));
-                }
-            }
+        if (resultado.outcome == SafeExport.Outcome.CANCELLED) {
+            return; // the user chose Cancel: nothing was changed
         }
 
         StringBuilder respuesta = new StringBuilder();
         respuesta.append("════════════════════════════════════\n");
         respuesta.append("     SONGS SUCCESSFULLY ORGANIZED\n");
         respuesta.append("════════════════════════════════════\n\n");
-        respuesta.append(mensajeResultado);
+        for (SafeExport.Item elemento : elementos) {
+            respuesta.append(elemento.targetName).append(" ✓\n");
+        }
         respuesta.append("\n════════════════════════════════════\n");
-        respuesta.append("✓ Songs copied: ").append(copiadasExitosas).append(" of ").append(modeloCancionesSeleccionadas.size()).append("\n");
-        respuesta.append("Location: ").append(carpetaOrdenada.getAbsolutePath()).append("\n");
+        respuesta.append("✓ Songs copied: ").append(resultado.filesCopied).append(" of ").append(elementos.size()).append("\n");
+        respuesta.append("Location: ").append(resultado.destination).append("\n");
         respuesta.append("════════════════════════════════════\n\n");
         respuesta.append("You can now copy this folder to your USB or SD.\n");
         respuesta.append("Songs will play in this exact order.");
+        if (resultado.leftoverPreviousExport != null) {
+            respuesta.append("\n\nThe previous export could not be deleted completely.\n");
+            respuesta.append("You can delete this folder yourself:\n").append(resultado.leftoverPreviousExport);
+        }
 
         JOptionPane.showMessageDialog(this, 
-            respuesta.toString(), 
+            textoDialogo(respuesta.toString()), 
             "Success", 
             JOptionPane.INFORMATION_MESSAGE);
     }
 
+    /** Asks before an existing, non-empty export folder is replaced. Cancel is the default. */
+    private boolean confirmarReemplazo(java.nio.file.Path carpeta, int elementosExistentes) {
+        String contenido = elementosExistentes == Integer.MAX_VALUE
+                ? "Its contents could not be read."
+                : "It contains " + elementosExistentes + (elementosExistentes == 1 ? " item." : " items.");
+        Object[] opciones = {"Replace", "Cancel"};
+        int eleccion = JOptionPane.showOptionDialog(this,
+            textoDialogo("The export folder already exists:\n" + carpeta + "\n" + contenido
+                + "\n\nReplace everything in it with the new export?"
+                + "\nThe current contents are kept until the new export is complete."),
+            "Replace the export folder?",
+            JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, opciones, opciones[1]);
+        return eleccion == 0;
+    }
+
     /**
-     * IMPORTANT: Copy a source file to a destination using pure Java streams.
-     * Does NOT use external tools like nircmd.exe - uses FileInputStream
-     * and FileOutputStream for maximum compatibility and portability.
-     *
-     * @param origen - source file to copy
-     * @param destino - destination file
-     * @throws IOException if an error occurs during the copy
+     * Message text for every dialog. With Nimbus, the theme's OptionPane.messageForeground is not applied and the
+     * text is drawn almost black on the dark background, so light text is set here explicitly.
      */
-    private void copiarArchivo(File origen, File destino) throws IOException {
-        try (FileOutputStream fos = new FileOutputStream(destino)) {
-            byte[] buffer = new byte[8192]; // 8KB buffer for efficient copying
-            int bytesLeidos;
-            
-            try (FileInputStream fis = new FileInputStream(origen)) {
-                while ((bytesLeidos = fis.read(buffer)) != -1) {
-                    fos.write(buffer, 0, bytesLeidos);
-                }
-            }
-        }
+    private JLabel textoDialogo(String texto) {
+        String html = texto.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>");
+        JLabel etiqueta = new JLabel("<html>" + html + "</html>");
+        etiqueta.setForeground(new Color(240, 240, 240)); // a non-theme colour, which Nimbus does apply
+        return etiqueta;
     }
 
     /** Recursively set light colors on JFileChooser components for readability. */
